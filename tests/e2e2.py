@@ -1,0 +1,307 @@
+import re, subprocess, sys, time, urllib.request
+from playwright.sync_api import sync_playwright
+
+URL = open('/tmp/app.out').read().split()[0]
+SHOTS = '/tmp/shots'
+results = []
+
+def check(name, cond, info=''):
+    results.append((name, bool(cond), info))
+    print(('PASS ' if cond else 'FAIL ') + name + (' — ' + str(info) if info else ''), flush=True)
+
+def fetch(port):
+    try:
+        return urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=5).read().decode().strip()
+    except Exception as e:
+        return 'ERR ' + str(e)
+
+def term_text(page):
+    return page.evaluate("() => [...document.querySelectorAll('.term.on .xterm-rows > div')].map(d => d.textContent).join('\\n')")
+
+def wait_term(page, needle, t=8):
+    end = time.time() + t
+    while time.time() < end:
+        if needle in term_text(page) or needle in term_text(page).replace('\n', ''):
+            return True
+        time.sleep(0.25)
+    return False
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+    page = b.new_page(viewport={'width': 1400, 'height': 880})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.goto(URL)
+    page.wait_for_selector('.hrow')
+
+    # --- home screen ---
+    check('form hidden by default', not page.locator('.manual').is_visible())
+    check('config host badges', '1 forward' in page.locator('.hrow', has_text='testbox').inner_text())
+    check('claude badge by default', page.locator('.hrow', has_text='testbox').locator('.badge.claude').count() == 1)
+    page.locator('.filter input').fill('pw')
+    check('filter narrows list', page.locator('.hrow').count() == 1 and 'pwbox' in page.locator('.hrow').inner_text())
+    page.locator('.filter input').fill('')
+    page.screenshot(path=f'{SHOTS}/20-home.png')
+
+    # --- connect: claude auto-runs, LocalForward from config starts ---
+    page.locator('.hrow', has_text='testbox').click()
+    page.get_by_role('button', name='Trust & Connect').click()
+    page.wait_for_selector('.ws', timeout=15000)
+    check('claude auto-started in first terminal', wait_term(page, 'FAKE-CLAUDE[] cwd=/home/dev'), term_text(page)[-200:])
+    check('first terminal tab marked Claude', page.locator('.ttab.claude').count() == 1)
+    time.sleep(0.8)
+    check('config LocalForward works', fetch(8090) == 'FORWARD-OK', fetch(8090))
+    page.wait_for_timeout(500)
+    check('ports icon shows forward count', page.locator('.ports-tab .cnt-badge').inner_text() == '1', page.locator('.ports-tab').inner_text())
+
+    # --- ports tab: add + auto-save ---
+    page.locator('.ports-tab').click()
+    page.locator('.pt-fwd-btn').click()
+    page.locator('.pt-add .input').fill('8091:localhost:3000')
+    page.locator('.pt-add .input').press('Enter')
+    page.wait_for_selector('.pt-row:has-text("localhost:8091")', timeout=5000)
+    check('ui-added forward works', fetch(8091) == 'FORWARD-OK', fetch(8091))
+    page.screenshot(path=f'{SHOTS}/21-ports.png')
+    import socket
+    blocker = socket.socket(); blocker.bind(('127.0.0.1', 8095)); blocker.listen(1)
+    page.locator('.pt-fwd-btn').click()
+    page.locator('.pt-add .input').fill('8095:localhost:3000')
+    page.locator('.pt-add button', has_text='Forward').click()
+    # no separate popup: the bell panel slides up by itself, then closes again
+    page.wait_for_selector('.notes-pop.peek', timeout=5000)
+    check('port-in-use is reported', 'already in use' in page.locator('.notes-pop').inner_text())
+    blocker.close()
+    check('no separate toast popups', page.locator('.toasts .toast').count() == 0)
+    page.screenshot(path=f'{SHOTS}/41-bell.png')
+    page.wait_for_selector('.notes-pop', state='detached', timeout=9000)
+    check('auto panel closes by itself', page.locator('.notes-pop').count() == 0)
+    check('auto-shown notes count as read', not page.locator('.bell-badge').is_visible())
+    page.locator('.bell-btn').click()
+    page.wait_for_selector('.notes-pop .note.error')
+    check('bell lists past errors', '8095' in page.locator('.notes-pop').inner_text())
+    page.wait_for_timeout(4000)
+    check('manually opened panel stays open', page.locator('.notes-pop').count() == 1)
+    page.locator('.notes-pop .icon-btn[title="Clear all"]').click()
+    check('clear all empties history', 'No new notifications' in page.locator('.notes-pop').inner_text())
+    page.keyboard.press('Escape')
+    check('escape closes bell popover', page.locator('.notes-pop').count() == 0)
+
+    # --- claude sessions ---
+    page.wait_for_selector('.sitem', timeout=10000)
+    titles = page.locator('.sitem .st').all_inner_texts()
+    check('sessions listed with titles', titles[:3] == ['다른 폴더 작업', '내가 붙인 제목', '로그인 버그 고쳐줘'] or set(titles) == {'다른 폴더 작업', '내가 붙인 제목', '로그인 버그 고쳐줘'}, titles)
+    check('meta/command prompts skipped', not any('command-name' in t for t in titles))
+    page.screenshot(path=f'{SHOTS}/22-claude.png')
+    page.locator('.sitem', has_text='내가 붙인 제목').click()
+    check('resume opens in session cwd', wait_term(page, 'FAKE-CLAUDE[--resume 22222222-aaaa-4bbb-8ccc-000000000002] cwd=/home/dev/project/src'), term_text(page)[-200:])
+
+    # folder filter
+    page.locator('.row:has-text("project")').first.click(button='right') if False else None
+    # settings: enable remote control
+    page.locator('.panel-head .icon-btn[title^="Claude settings"]').click()
+    page.wait_for_selector('.cf-toolbar'); page.locator('.cf-toolbar .icon-btn[title^="How Claude starts"]').click()
+    page.locator('.modal input[type=checkbox]').check()
+    page.locator('.modal .btn.primary').click()
+    page.locator('.claude-btn').click()
+    check('remote-control flag applied', wait_term(page, 'FAKE-CLAUDE[--remote-control]'), term_text(page)[-200:])
+    page.wait_for_timeout(300)
+    check('RC link chip appears', page.locator('.rc-chip').is_visible())
+
+    # --- Claude memory/settings files ---
+    page.wait_for_selector('.cf-item', timeout=8000)
+    names = page.locator('.cf-item .cf-name').all_inner_texts()
+    check('claude files listed', 'CLAUDE.md' in names and '~/.claude/settings.json' in names, names)
+    page.locator('.cf-item', has_text='~/.claude/settings.json').first.click()
+    page.wait_for_selector('.tab.on:has-text("settings.json")', timeout=8000)
+    created = subprocess.run(['sudo', 'cat', '/home/dev/.claude/settings.json'], capture_output=True, text=True).stdout
+    check('missing settings.json created from template', '"permissions"' in created, created[:60])
+    page.keyboard.press('Alt+w')
+    page.wait_for_timeout(300)
+    # grouping of Claude settings / memory
+    page.locator('.panel-head .icon-btn[title^="Claude settings"]').click() if not page.locator('.cf-item').first.is_visible() else None
+    page.wait_for_selector('.cf-sec')
+    secs = page.locator('.cf-sec-t').all_inner_texts()
+    check('group by type has auto-memory group', 'Auto memory' in secs and 'Memory' in secs and 'Settings' in secs, secs)
+    page.locator('.seg-btn[title="Group by date"]').click()
+    secs = page.locator('.cf-sec-t').all_inner_texts()
+    check('group by date', 'Today' in secs and 'Older' in secs, secs)
+    page.locator('.seg-btn[title="Group by session"]').click()
+    secs = page.locator('.cf-sec-t').all_inner_texts()
+    check('group by session shows conversation title', any('내가 붙인 제목' in x and '#22222222' in x for x in secs), secs)
+    page.screenshot(path=f'{SHOTS}/43-cfgroups.png')
+    n_before = page.locator('.cf-item:visible').count()
+    page.locator('.cf-sec').first.click()
+    check('groups collapse', page.locator('.cf-item:visible').count() < n_before)
+    page.locator('.cf-sec').first.click()
+    page.locator('.seg-btn[title="Group by type"]').click()
+    page.locator('.panel-head .icon-btn[title="Conversations"]').click()
+
+    # --- view: font size, wrap, maximize ---
+    page.locator('.topbar').click(position={'x': 300, 'y': 10})
+    page.keyboard.press('Control+=')
+    page.keyboard.press('Control+=')
+    fs = page.evaluate("getComputedStyle(document.querySelector('.ws')).getPropertyValue('--fs')")
+    check('font size up', fs.strip() == '15px', fs)
+    page.keyboard.press('Control+0')
+    check('claude fills window when no files open', page.locator('.panel.fill').count() == 1 and not page.locator('.editor-pane').is_visible())
+    page.keyboard.press('Control+p'); page.wait_for_selector('.palette input'); page.keyboard.type('mainpy'); page.wait_for_selector('.pal-item.on'); page.keyboard.press('Enter')
+    page.wait_for_selector('.tab.on:has-text("main.py")')
+    check('opening a file splits editor/claude', page.locator('.panel.fill').count() == 0 and page.locator('.editor-pane').is_visible())
+    page.screenshot(path=f'{SHOTS}/23-split.png')
+    page.keyboard.press('Control+Shift+m')
+    check('⌘⇧M makes claude big again', page.locator('.panel.fill').count() == 1)
+    page.keyboard.press('Control+Shift+m')
+    check('⌘⇧M back to split', page.locator('.panel.fill').count() == 0)
+    page.keyboard.press('Alt+w')
+    page.wait_for_timeout(300)
+    check('closing last file returns to big claude', page.locator('.panel.fill').count() == 1)
+
+    # --- reconnect restores forwards ---
+    subprocess.run(['sudo', 'pkill', '-f', 'sshd: dev'])
+    page.wait_for_selector('.banner:has-text("Reconnect")', timeout=30000)
+    check('forward dead while disconnected', fetch(8091).startswith('ERR'), fetch(8091))
+    page.get_by_role('button', name='Reconnect').click()
+    page.wait_for_selector('.banner', state='hidden', timeout=15000)
+    time.sleep(1.2)
+    check('forwards restored after reconnect', fetch(8090) == 'FORWARD-OK' and fetch(8091) == 'FORWARD-OK', (fetch(8090), fetch(8091)))
+    page.locator('.ttab', has_text='내가 붙인 제목').click()
+    check('ports icon in terminal panel head', page.locator('.panel-head .ports-tab').count() == 1)
+    page.locator('.term.on .xterm').click()
+    page.keyboard.press('Enter')
+    ok = wait_term(page, 'FAKE-CLAUDE[--resume 22222222')
+    dbg = page.evaluate("() => [...document.querySelectorAll('.term')].map(t => (t.classList.contains('on')?'*':'') + [...t.querySelectorAll('.xterm-rows > div')].map(d=>d.textContent).join('/').replace(/\\s+/g,' ').slice(0,200))")
+    check('claude tab resumes same session on revive', ok, dbg)
+
+    # --- disconnect; saved forward auto-starts next time ---
+    page.locator('.tb-host').click(); page.locator('.ctx-item', has_text='Disconnect').click()
+    page.locator('.modal button', has_text='Disconnect').click()
+    page.wait_for_selector('.hrow')
+    time.sleep(0.5)
+    check('forwards closed on disconnect', fetch(8091).startswith('ERR'))
+    check('recent section collapsible', page.locator('.sec-head', has_text='Recent').count() == 1)
+    page.locator('.sec-head', has_text='Recent').click()
+    check('recent collapses', page.locator('.hlist').first.is_visible() is False or page.locator('.hlist').count() == 2)
+    page.locator('.sec-head', has_text='Recent').click()
+    page.locator('.hrow', has_text='testbox').first.click()
+    page.wait_for_selector('.ws', timeout=15000)
+    time.sleep(1.2)
+    check('saved forward auto-starts on next connect', fetch(8091) == 'FORWARD-OK', fetch(8091))
+    page.locator('.tb-host').click(); page.locator('.ctx-item', has_text='Disconnect').click()
+    page.locator('.modal button', has_text='Disconnect').click()
+    page.wait_for_selector('.hrow')
+
+    # --- pick a conversation in advance from the host settings ---
+    page.locator('.hrow', has_text='testbox').last.hover()
+    page.locator('.hrow', has_text='testbox').last.locator('.icon-btn[title^="Host settings"]').click()
+    page.wait_for_selector('.modal select')
+    opts = page.locator('.modal select option').all_inner_texts()
+    check('host settings offer cached conversations', any('내가 붙인 제목' in o for o in opts), opts)
+    h = page.locator('.modal select').evaluate("e => getComputedStyle(e).height")
+    check('select matches input height', h == '36px', h)
+    check('conversation entries are short', max(len(o) for o in opts) <= 40, max(opts, key=len))
+    page.screenshot(path=f'{SHOTS}/42-hostsettings.png')
+    val = page.locator('.modal select option', has_text='내가 붙인 제목').get_attribute('value')
+    page.locator('.modal select').select_option(val)
+    page.locator('.modal .btn.primary').click()
+    page.locator('.hrow', has_text='testbox').last.click()
+    page.wait_for_selector('.ws', timeout=15000)
+    check('pre-picked conversation resumes on connect', wait_term(page, '--resume 22222222-aaaa-4bbb-8ccc-000000000002] cwd=/home/dev/project/src'), term_text(page)[-200:])
+    check('Claude tab uses the supplied mark', page.locator('.ttab.claude img.cl-mark').count() >= 1)
+    page.locator('.tb-host').click(); page.locator('.ctx-item', has_text='Disconnect').click()
+    page.locator('.modal button', has_text='Disconnect').click()
+    page.wait_for_selector('.hrow')
+
+    # --- top bar: folder picker + server switcher ---
+    page.locator('.hrow', has_text='testbox').first.click()
+    page.wait_for_selector('.ws', timeout=15000)
+    page.locator('.tb-folder').click()
+    page.wait_for_selector('.folder-pick .pal-item:has-text("project")')
+    page.locator('.folder-pick .pal-item', has_text='project').first.click()
+    page.wait_for_selector('.folder-pick .pal-item:has-text("src")')
+    page.screenshot(path=f'{SHOTS}/26-folderpick.png')
+    page.locator('.folder-pick .btn.primary').click()
+    page.wait_for_timeout(600)
+    check('folder picker changes root', '~/project' in page.locator('.tb-folder').inner_text() and page.locator('.row', has_text='README.md').count() == 1, page.locator('.tb-folder').inner_text())
+    page.locator('.tb-host').click(); page.locator('.ctx-item', has_text='Switch Server').click()
+    page.wait_for_selector('.palette .pal-item:has-text("pwbox")')
+    page.screenshot(path=f'{SHOTS}/27-switch.png')
+    page.locator('.palette .pal-item', has_text='pwbox').first.click()
+    page.wait_for_selector('.modal:has-text("Authentication")', timeout=15000)
+    page.locator('.modal input[type=password]').fill('devpass123')
+    page.keyboard.press('Enter')
+    page.wait_for_selector('.tb-host:has-text("pwbox")', timeout=15000)
+    check('switched server from top bar', 'dev@pwbox' in page.locator('.tb-host').inner_text())
+    page.locator('.tb-host').click(); page.locator('.ctx-item', has_text='Disconnect').click()
+    page.locator('.modal button', has_text='Disconnect').click()
+    page.wait_for_selector('.hrow')
+
+    # --- jump host typed in form, jump needs password ---
+    page.locator('.new-btn').click()
+    page.locator('.manual input').nth(0).fill('dev@127.0.0.1:2222')
+    page.locator('.manual input').nth(4).fill('jp@127.0.0.1:2222')
+    page.locator('.manual button[type=submit]').click()
+    page.wait_for_selector('.modal:has-text("Jump host")', timeout=15000)
+    page.screenshot(path=f'{SHOTS}/24-jumppw.png')
+    page.locator('.modal input[type=password]').fill('jppass456')
+    page.keyboard.press('Enter')
+    page.wait_for_selector('.ws', timeout=15000)
+    check('connected through password jump host', 'dev@127.0.0.1' in page.title(), page.title())
+    page.locator('.tb-host').click(); page.locator('.ctx-item', has_text='Disconnect').click()
+    page.locator('.modal button', has_text='Disconnect').click()
+    page.wait_for_selector('.hrow')
+    check('recent shows jump', 'via jp@127.0.0.1:2222' in page.locator('.hlist').first.inner_text())
+
+    # panel controls (no bottom bar)
+    page.locator('.hrow', has_text='testbox').first.click()
+    page.wait_for_selector('.ws', timeout=15000)
+    page.locator('.sb-head .icon-btn[title^="Hide Explorer"]').click()
+    check('explorer collapses to a strip', page.locator('.sidebar.collapsed').count() == 1 and page.locator('.sb-expand').is_visible())
+    page.locator('.sb-expand').click()
+    check('explorer expands again', page.locator('.sidebar.collapsed').count() == 0 and page.locator('.tree').is_visible())
+    check('explorer header is EXPLORER', page.locator('.sb-head .title').text_content() == 'Explorer')
+    side = page.locator('.panel-head .icon-btn[title="Conversations"]')
+    side.click()
+    check('chat toggle hides conversations', not page.locator('.convo-pane').is_visible())
+    side.click()
+    check('chat toggle shows conversations', page.locator('.convo-pane').is_visible())
+    page.locator('.panel-head .icon-btn[title^="Claude settings"]').click()
+    page.wait_for_selector('.cf-item', timeout=8000)
+    check('gear opens only Claude settings', page.locator('.side-title').inner_text() == 'Claude Settings' and page.locator('.cf-item').count() > 0 and page.locator('.stab').count() == 0)
+    page.locator('.panel-head .icon-btn[title^="Claude settings"]').click()
+    check('gear again closes the side pane', not page.locator('.convo-pane').is_visible())
+    side.click()
+    # narrow window: side pane floats over the terminal instead of disappearing
+    page.set_viewport_size({'width': 760, 'height': 880}); page.wait_for_timeout(400)
+    check('narrow: side pane hidden by default', not page.locator('.convo-pane').is_visible())
+    page.locator('.panel-head .icon-btn[title^="Claude settings"]').click()
+    page.wait_for_timeout(200)
+    check('narrow: gear shows settings as overlay', page.locator('.convo-pane').is_visible() and page.locator('.side-title').inner_text() == 'Claude Settings')
+    page.locator('.panel-head .icon-btn[title="Conversations"]').click()
+    check('narrow: chat button switches to conversations', page.locator('.convo-pane').is_visible() and page.locator('.side-title').inner_text() == 'Conversations')
+    page.locator('.panel-head .icon-btn[title="Conversations"]').click()
+    check('narrow: clicking again closes overlay', not page.locator('.convo-pane').is_visible())
+    page.set_viewport_size({'width': 1400, 'height': 880}); page.wait_for_timeout(400)
+    page.keyboard.press('Control+`')
+    check('Ctrl+` hides terminal', not page.locator('.panel').is_visible())
+    page.keyboard.press('Control+`')
+    n0 = page.locator('.ttab.claude').count()
+    page.locator('.claude-btn').click()
+    page.wait_for_timeout(500)
+    check('new-chat icon opens a Claude tab', page.locator('.panel').is_visible() and page.locator('.ttab.claude').count() == n0 + 1, page.locator('.ttab').count())
+    check('no bottom bar', page.locator('.statusbar').count() == 0 and page.locator('.sbtn').count() == 0)
+    page.locator('.tb-host').click()
+    check('host menu has disconnect', page.locator('.ctx-item', has_text='Disconnect').count() == 1 and page.locator('.ctx-item', has_text='Switch Server').count() == 1)
+    page.keyboard.press('Escape')
+    page.screenshot(path=f'{SHOTS}/25-v4.png')
+    page.locator('.tb-host').click(); page.locator('.ctx-item', has_text='Disconnect').click()
+    page.locator('.modal button', has_text='Disconnect').click()
+    page.wait_for_selector('.hrow')
+    check('title cleared on home', page.title() == 'Claudia', page.title())
+    check('version shown on home', page.locator('.app-ver').inner_text().startswith('v'), page.locator('.app-ver').inner_text())
+
+    check('no JS errors', not errors, errors)
+    b.close()
+
+fails = [r for r in results if not r[1]]
+print(f'\n{len(results) - len(fails)}/{len(results)} passed')
+sys.exit(1 if fails else 0)

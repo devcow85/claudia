@@ -1,0 +1,70 @@
+# Push a tag like v0.9.3 -> builds Claudia.app on an Apple Silicon runner and publishes a GitHub Release.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version without "v" (e.g. 0.9.3)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+      - name: Version
+        id: v
+        run: |
+          V="${{ github.event.inputs.version }}"
+          [ -n "$V" ] || V="${GITHUB_REF_NAME#v}"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: ./scripts/build-mac.sh "${{ steps.v.outputs.version }}" "${{ github.run_number }}"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          SHA=$(cat "dist/Claudia-$V-mac.zip.sha256")
+          NOTES=$(printf 'Claudia %s (Apple Silicon, macOS 11+)\n\nInstall with Homebrew:\n```\nbrew trust --cask devcow85/tap/claudia\nbrew install --cask devcow85/tap/claudia\n```\n\nsha256: `%s`\n' "$V" "$SHA")
+          gh release create "v$V" "dist/Claudia-$V-mac.zip" "dist/Claudia-$V-mac.zip.sha256" \
+            --title "Claudia $V" --notes "$NOTES" \
+          || gh release upload "v$V" "dist/Claudia-$V-mac.zip" "dist/Claudia-$V-mac.zip.sha256" --clobber
+      - name: Update cask in this repo
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          SHA=$(cat "dist/Claudia-$V-mac.zip.sha256")
+          git fetch --depth=1 origin main
+          git checkout -B main origin/main
+          mkdir -p Casks
+          ./scripts/make-cask.sh "$V" "$SHA" > Casks/claudia.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/claudia.rb
+          git diff --cached --quiet || { git commit -m "cask: claudia $V"; git push origin main; }
+      - name: Update devcow85/homebrew-tap (needs the TAP_TOKEN secret)
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+        if: ${{ env.TAP_TOKEN != '' }}
+        run: |
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/devcow85/homebrew-tap.git" tap
+          mkdir -p tap/Casks
+          cp Casks/claudia.rb tap/Casks/claudia.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/claudia.rb
+          git diff --cached --quiet || { git commit -m "claudia ${{ steps.v.outputs.version }}"; git push; }

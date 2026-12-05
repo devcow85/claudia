@@ -1,0 +1,5 @@
+node_modules/
+backend/dist/
+backend/go.sum
+dist/
+.DS_Store
