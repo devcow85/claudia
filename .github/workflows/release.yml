@@ -37,7 +37,7 @@ jobs:
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
       - name: Build
-        run: ./scripts/build-mac.sh "${{ steps.v.outputs.version }}" "${{ github.run_number }}"
+        run: ./scripts/build-mac.sh "${{ steps.v.outputs.version }}" "$(( ${{ github.run_number }} + 100 ))"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
