@@ -38,7 +38,7 @@ Layout: `backend/` Go (SSH, SFTP, PTY, local web server, native window via pureg
 
 ## Releasing
 
-Push a tag: `git tag v0.9.3 && git push origin v0.9.3`. GitHub Actions builds the app, publishes the release and updates
+Put the new version in `VERSION` (e.g. `0.9.3`) and push to main — or push a tag `v0.9.3`. GitHub Actions builds the app, publishes the release and updates
 `Casks/claudia.rb` (and the tap, when the `TAP_TOKEN` secret is set).
 
 ## Credits

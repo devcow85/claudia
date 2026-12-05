@@ -1,8 +1,11 @@
-# Push a tag like v0.9.3 -> builds Claudia.app on an Apple Silicon runner and publishes a GitHub Release.
+# Change the VERSION file on main (or push a tag like v0.9.3) -> builds Claudia.app on an
+# Apple Silicon runner and publishes a GitHub Release (the tag is created by the release).
 name: release
 
 on:
   push:
+    branches: [main]
+    paths: ['VERSION']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -29,7 +32,9 @@ jobs:
         id: v
         run: |
           V="${{ github.event.inputs.version }}"
-          [ -n "$V" ] || V="${GITHUB_REF_NAME#v}"
+          if [ -z "$V" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then V="${GITHUB_REF_NAME#v}"; else V="$(tr -d '[:space:]' < VERSION)"; fi
+          fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
       - name: Build
         run: ./scripts/build-mac.sh "${{ steps.v.outputs.version }}" "${{ github.run_number }}"
@@ -41,7 +46,7 @@ jobs:
           SHA=$(cat "dist/Claudia-$V-mac.zip.sha256")
           NOTES=$(printf 'Claudia %s (Apple Silicon, macOS 11+)\n\nInstall with Homebrew:\n```\nbrew trust --cask devcow85/tap/claudia\nbrew install --cask devcow85/tap/claudia\n```\n\nsha256: `%s`\n' "$V" "$SHA")
           gh release create "v$V" "dist/Claudia-$V-mac.zip" "dist/Claudia-$V-mac.zip.sha256" \
-            --title "Claudia $V" --notes "$NOTES" \
+            --target "$GITHUB_SHA" --title "Claudia $V" --notes "$NOTES" \
           || gh release upload "v$V" "dist/Claudia-$V-mac.zip" "dist/Claudia-$V-mac.zip.sha256" --clobber
       - name: Update cask in this repo
         run: |
