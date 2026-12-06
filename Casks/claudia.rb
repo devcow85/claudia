@@ -1,10 +1,10 @@
 cask "claudia" do
-  version "0.9.2"
-  sha256 "08d15e108342d782282dcfc0ec2cc3dee45d5e71ff2faaaab5f6ef20f950adc6"
+  version "0.9.3"
+  sha256 "d9d336a45bfb3c05c3defc862fdd909f5ea45676f3737f2d799533754e7bcb96"
 
   url "https://github.com/devcow85/claudia/releases/download/v#{version}/Claudia-#{version}-mac.zip"
   name "Claudia"
-  desc "Lightweight SSH editor with file explorer, terminal and Claude Code"
+  desc "Lightweight SSH editor with terminal, Git and a Claude Code chat panel"
   homepage "https://github.com/devcow85/claudia"
 
   livecheck do
