@@ -214,6 +214,10 @@ func handleAPI(w http.ResponseWriter, r *http.Request) {
 	case "fwd_del":
 		c.removeForward(req.FwdID)
 		res = map[string]any{"ok": true}
+	case "claude_transcript":
+		var q struct{ SessionID string `json:"sessionId"` }
+		json.Unmarshal(body, &q)
+		res, err = opClaudeTranscript(c, q.SessionID)
 	case "ports_listening":
 		res, err = opListening(c)
 	case "fwd_list":

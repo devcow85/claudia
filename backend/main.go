@@ -152,6 +152,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", handleAPI)
 	mux.HandleFunc("/ws/term", handleTerm)
+	mux.HandleFunc("/ws/chat", handleChat)
 	mux.HandleFunc("/ws/life", handleLife)
 	static := http.FileServer(http.FS(sub))
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

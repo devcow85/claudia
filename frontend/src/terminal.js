@@ -88,10 +88,47 @@ export class TerminalPanel {
     return t;
   }
 
+  /** a Claude chat pane (graphical) living in the same tab/split layout as terminals.
+   *  make(t) must return { el, focus, dispose, reconnect } */
+  createChat(cwd, opts, make) {
+    const n = ++this.seq;
+    const el = h('div', { class: 'term chat' });
+    const t = { n, el, ws: null, ended: false, title: opts.title || 'Claude', cwd, claude: true, isChat: true };
+    const grip = h('span', { class: 'pane-t', title: 'Drag to move this pane' },
+      h('span', { class: 't-ico', html: icons.claude }), h('span', { class: 'pane-title' }, t.title));
+    const paneBar = h('div', { class: 'pane-bar' }, grip,
+      h('button', { class: 'pane-b', title: 'Split right', html: icons.split, onclick: (e) => { e.stopPropagation(); this.splitFrom(t, 'right'); } }),
+      h('button', { class: 'pane-b', title: 'Split down', html: icons.splitDown, onclick: (e) => { e.stopPropagation(); this.splitFrom(t, 'down'); } }),
+      h('button', { class: 'pane-b pane-x', title: 'Close pane', html: icons.close, onclick: (e) => { e.stopPropagation(); this.close(t); } }));
+    grip.addEventListener('mousedown', (e) => this.startMove(e, t));
+    t.chat = make(t);
+    el.append(t.chat.el, paneBar);
+    // terminal-shaped shims so the shared layout code works unchanged
+    t.term = { focus: () => t.chat.focus(), dispose: () => t.chat.dispose(), options: {}, clear() {}, reset() {} };
+    t.fit = { fit() {} };
+    el.addEventListener('mousedown', () => { if (this.active !== t) this.focusPane(t); }, true);
+    const side = opts.split === true ? 'right' : opts.split;
+    const target = side && this.active && this.active.group ? this.active : null;
+    if (target) this.insert(t, target, side);
+    else { const g = this.newGroup(); t.group = g; g.root = { leaf: t, w: 1 }; }
+    t.tab = t.group.tab;
+    this.layout(t.group);
+    this.list.push(t);
+    this.activate(t);
+    return t;
+  }
+
+  setTitle(t, title) {
+    t.title = title;
+    const pt = t.el.querySelector('.pane-title');
+    if (pt) pt.textContent = title;
+    this.renderTab(t.group);
+  }
+
   /** open a new pane next to t, same kind of shell in the same folder */
   splitFrom(t, side) {
     this.focusPane(t);
-    this.ctx.onSplit ? this.ctx.onSplit(side) : this.create(t.cwd, { split: side });
+    this.ctx.onSplit ? this.ctx.onSplit(side, t) : this.create(t.cwd, { split: side });
   }
 
   newGroup() {
@@ -404,7 +441,7 @@ export class TerminalPanel {
 
   setFontSize(px) {
     this.fontSize = px;
-    for (const t of this.list) t.term.options.fontSize = px;
+    for (const t of this.list) if (!t.isChat) t.term.options.fontSize = px;
     this.fitActive();
   }
 
@@ -412,7 +449,7 @@ export class TerminalPanel {
 
   // After a reconnect, give dead terminals a fresh shell on the new connection.
   reviveAll() {
-    for (const t of this.list) if (t.ended) this.restart(t);
+    for (const t of this.list) if (t.isChat) t.chat.reconnect(); else if (t.ended) this.restart(t);
   }
 
   disposeAll() {

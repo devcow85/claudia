@@ -9,7 +9,7 @@ cask "claudia" do
 
   url "https://github.com/devcow85/claudia/releases/download/v#{version}/Claudia-#{version}-mac.zip"
   name "Claudia"
-  desc "Lightweight SSH editor with file explorer, terminal and Claude Code"
+  desc "Lightweight SSH editor with terminal, Git and a Claude Code chat panel"
   homepage "https://github.com/devcow85/claudia"
 
   livecheck do

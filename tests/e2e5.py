@@ -23,6 +23,7 @@ time.sleep(1)
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
     page = b.new_page(viewport={'width': 1440, 'height': 900})
+    page.add_init_script("try { localStorage.setItem('skyfold:defaultClaudeUI', JSON.stringify('terminal')) } catch (e) {}")
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto(URL)

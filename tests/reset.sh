@@ -7,6 +7,7 @@ pkill -f lightssh-linux || true; sleep 0.3
 rm -f /tmp/localhome/.ssh/known_hosts
 sudo rm -rf /home/dev/project
 sudo -u dev bash -c 'mkdir -p ~/project/src && cd ~/project && printf "def hello():\n    print(\"안녕 world\")\n\nhello()\n" > src/main.py && printf "# Demo\n\nTODO: write docs\n" > README.md && printf "const x = 1;\n// TODO fix\nconsole.log(x)\n" > src/app.js && head -c 2000 /dev/urandom > blob.bin && ln -s src/main.py link.py'
+install -m 755 -D /home/claude/tests/fixtures/fake-claude-chat.py /opt/fakebin/fake-claude-chat && rm -rf /home/dev/bin
 install -o dev -g dev -m 644 /home/claude/tests/fixtures/logo.png /home/claude/tests/fixtures/icon.svg /home/claude/tests/fixtures/doc.pdf /home/dev/project/
 sudo -u dev bash -c 'cd ~/project && git init -q -b main && git config user.email dev@test && git config user.name Dev && printf "blob.bin\n" > .gitignore && git add -A && git commit -qm init'
 # fake claude CLI + sample conversations

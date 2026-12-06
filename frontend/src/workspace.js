@@ -11,7 +11,8 @@ import { connectFlow, addRecent } from './connect.js';
 import { TerminalPanel } from './terminal.js';
 import { createScm } from './scm.js';
 import { MergeView } from '@codemirror/merge';
-import { hostKey, getHostSettings, setHostSettings, claudeCommand, editHostSettings } from './settings.js';
+import { hostKey, getHostSettings, setHostSettings, claudeCommand, claudeBase, editHostSettings } from './settings.js';
+import { createChat } from './chat.js';
 
 const langComp = new Compartment();
 const indentComp = new Compartment();
@@ -217,7 +218,8 @@ export function openWorkspace(rootEl, session, onExit, onSwitch) {
   const banner = h('div', { class: 'banner', style: { display: 'none' } });
   const rcChip = h('button', { class: 'rc-chip', style: { display: 'none' }, title: 'Open this Remote Control session on claude.ai or in the Claude app' }, 'Open on web/app ↗');
   const term = new TerminalPanel({ connId: () => S.conn.id, root: () => S.root,
-    onActivate: () => { showPorts(false); updateRcChip(); }, onAllClosed: () => renderTermEmpty(), onRcUrl: () => updateRcChip() });
+    onActivate: () => { showPorts(false); updateRcChip(); }, onAllClosed: () => renderTermEmpty(), onRcUrl: () => updateRcChip(),
+    onSplit: (side, from) => (from && from.isChat ? openClaude('new', null, { split: side, ui: 'chat' }) : openTerminal((from && from.cwd) || S.root, { split: side })) });
   const portsCount = h('span', { class: 'cnt-badge', style: { display: 'none' } });
   const portsTab = h('button', { class: 'icon-btn ports-tab', title: 'Port forwarding', onclick: () => showPorts(!portsTab.classList.contains('on')) }, h('span', { html: icons.ports, style: { display: 'inline-flex' } }), portsCount);
   const portsPane = h('div', { class: 'ports-pane', style: { display: 'none' } });
@@ -799,6 +801,8 @@ export function openWorkspace(rootEl, session, onExit, onSwitch) {
     const row = h('div', { class: 'row' + (e.link ? ' link' : '') + (e.dir ? ' dir' : ''), style: { paddingLeft: 4 + depth * 12 + 'px' }, title: path + (e.link ? ' (symlink)' : '') },
       chev, ico, h('span', { class: 'nm' }, e.name));
     const sz = h('span', { class: 'sz', 'data-sz': e.dir ? '' : fmtSize(e.size) });
+    row.draggable = true;
+    row.addEventListener('dragstart', (ev) => { ev.dataTransfer.setData('text/claudia-path', path); ev.dataTransfer.setData('text/plain', path); ev.dataTransfer.effectAllowed = 'copy'; });
     row.append(sz);
     const wrap = h('div', {}, row);
     const n = { path, e, depth, row, wrap, chev, ico, sz, kids: null, open: false };
@@ -1130,12 +1134,35 @@ export function openWorkspace(rootEl, session, onExit, onSwitch) {
       { label: 'Split Down: New Claude Conversation', icon: 'claude', action: () => openClaude('new', null, { split: 'down' }) },
       { label: 'Split Right: Terminal', icon: 'split', action: () => openTerminal(term.active?.cwd || S.root, { split: 'right' }) },
       { label: 'Split Down: Terminal', icon: 'splitDown', action: () => openTerminal(term.active?.cwd || S.root, { split: 'down' }) },
+      { label: (settings().claudeUI === 'terminal' ? 'Split Right: Claude Chat Panel' : 'Split Right: Claude in Terminal (CLI)'), action: () => openClaude('new', null, { split: 'right', ui: settings().claudeUI === 'terminal' ? 'chat' : 'terminal' }) },
     ]);
   }
 
   function openClaude(mode, sess, extra = {}) {
     const st = settings();
     const cwd = sess ? sess.cwd : S.root;
+    if ((extra.ui || st.claudeUI || 'chat') === 'chat') {
+      showPorts(false);
+      if (termHidden) toggleTerm(true);
+      const title = sess ? shortTitle(sess) : (mode === 'continue' ? 'Claude (continued)' : 'Claude');
+      term.createChat(cwd, { split: extra.split, title }, (t) => createChat({
+        connId: () => S.conn.id,
+        cwd,
+        cmd: claudeBase(st),
+        mode: st.chatMode || 'default',
+        model: store.get('chatModel', ''),
+        resume: sess ? sess.id : null,
+        cont: mode === 'continue',
+        files: async () => { const f = await getFiles(); return cwd === S.root ? f : f.map((x) => join(S.root, x)); },
+        transcript: (id) => call('claude_transcript', { sessionId: id }),
+        openFile: (p) => openFile(p),
+        onTitle: (title) => term.setTitle(t, title),
+        onMode: (m) => setHostSettings(S.hk, { chatMode: m }),
+        onSession: () => { sessions = null; if (sideVisible() && sideTab === 'chats') setTimeout(loadSessions, 800); },
+        onBusy: (b) => { t.tab && t.tab.classList.toggle('working', b); },
+      }));
+      return;
+    }
     const cmd = claudeCommand(st, sess ? { resume: sess.id } : mode);
     // after a reconnect, continue the same conversation instead of starting a new one
     const restartCmd = sess ? cmd : claudeCommand(st, 'continue');
@@ -1329,7 +1356,7 @@ export function openWorkspace(rootEl, session, onExit, onSwitch) {
     }
     for (const x of list) {
       const where = relTo(S.root, x.cwd);
-      claudeList.append(h('div', { class: 'sitem', title: `${x.title || x.firstPrompt}\n\nFolder: ${x.cwd}\nClick to resume this conversation in a terminal (claude --resume)`, onclick: () => openClaude(null, x) },
+      claudeList.append(h('div', { class: 'sitem', title: `${x.title || x.firstPrompt}\n\nFolder: ${x.cwd}\nClick to resume this conversation`, onclick: () => openClaude(null, x) },
         h('div', { class: 'st' }, x.title || x.firstPrompt),
         h('div', { class: 'sm2' }, ago(x.mtime), '  ·  ', where === '' ? 'this folder' : (where.startsWith('/') ? where : './' + where),
           x.branch ? h('span', { class: 'br' }, '  ⎇ ' + x.branch) : null)));
